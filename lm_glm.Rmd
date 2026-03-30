@@ -1,0 +1,118 @@
+---
+title: "Question I LM & GLM"
+author: "Su Yan"
+date: "2026-03-26"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, echo = T, message = FALSE, results='hide', warning=FALSE}
+library(glmnet)
+library(caret) 
+library(tidymodels) 
+library(corrplot) 
+library(ggplot2)
+library(plotmo) 
+```
+
+```{r}
+load("datA.RData") 
+datA <- datA[ , -1]
+
+for (col in c("menopause", "race", "tumor_grade", "ER", "PR", "HER2",
+              "stage", "surgery", "chemo", "hormonal_therapy")) {
+  datA[[col]] <- factor(datA[[col]])
+}
+
+set.seed(1640)
+data_split <- initial_split(datA, prop = 0.8)
+training_data  <- training(data_split) |> na.omit()
+testing_data   <- testing(data_split) |> na.omit()
+```
+
+# Linear regression
+```{r}
+ctrl <- trainControl(method = "cv", number = 10)
+
+set.seed(1640)
+lm_fit <- train(log_PFS ~ .,
+                data = training_data,
+                method = "lm",
+                trControl = ctrl)
+summary(lm_fit$finalModel)  
+lm_fit$results 
+```
+
+# Lasso
+```{r}
+x <- model.matrix(log_PFS ~ ., training_data)[ , -1]  
+y <- training_data$log_PFS
+
+set.seed(1640)
+cv.lasso <- cv.glmnet(x, y,
+                      alpha = 1, 
+                      lambda = exp(seq(8, -8, length = 100)))
+plot(cv.lasso)
+cv.lasso$lambda.min
+predict(cv.lasso, s = "lambda.min", type = "coefficients")
+
+lasso_pred_min <- predict(
+  cv.lasso, newx = model.matrix(log_PFS ~ ., testing_data)[,-1], 
+             s = "lambda.min", type = "response")
+
+lasso_min_test_RMSE = sqrt(mean((lasso_pred_min - testing_data$log_PFS)^2))
+lasso_min_test_RMSE
+```
+
+# Elastic net
+```{r}
+set.seed(1640)
+enet.fit <- train(log_PFS ~ .,
+                  data = training_data,
+                  method = "glmnet",
+                  tuneGrid = expand.grid(
+                    alpha = seq(0, 1, length = 21), 
+                    lambda = exp(seq(12, -5, length = 100))),
+                  trControl = ctrl)
+enet.fit$bestTune
+
+myCol <- rainbow(25)
+myPar <- list(superpose.symbol = list(col = myCol),
+              superpose.line   = list(col = myCol))
+plot(enet.fit, par.settings = myPar, xTrans = log)
+
+coef(enet.fit$finalModel, enet.fit$bestTune$lambda)
+
+resamp <- resamples(list(lm   = lm_fit,
+                         enet = enet.fit))
+summary(resamp, metric = "RMSE")
+bwplot(resamp, metric = "RMSE")
+
+lm_pred   <- predict(lm_fit,   newdata = testing_data)
+enet_pred <- predict(enet.fit,  newdata = testing_data)
+
+RMSE(lm_pred,   testing_data$log_PFS)
+RMSE(enet_pred, testing_data$log_PFS)
+```
+
+**Model performance**  
+The elastic net (lasso) model and the linear model perform similarly, with test RMSE around 0.698–0.699. The R-squared of ~0.20 indicates the predictors explain about 20% of the variation in log-transformed PFS, suggesting that while the model captures meaningful signal, PFS in breast cancer is inherently difficult to predict from clinical characteristics alone.
+
+**Variable selection (from lasso coefficients)**  
+The lasso identified the following as the most important predictors:
+
+lymph_nodes — strongest negative effect; more positive lymph nodes is associated with shorter PFS, consistent with clinical knowledge that lymph node involvement indicates more advanced disease
+HER21 — negative effect; HER2 positive tumors associated with shorter PFS
+tumor_size and tumor_grade3 — negative effects; larger and more poorly differentiated tumors associated with shorter PFS
+ER1 and hormonal_therapy1 — positive effects; ER positive status and hormonal therapy associated with longer PFS
+age, Ki67, PR1 — smaller but retained effects
+race3, race4 — small effects, interpret cautiously
+
+**Dropped predictors**  
+menopause, bmi, stage, surgery, and chemo were shrunk to zero by lasso, suggesting they add little predictive information beyond the other variables already in the model.
+
+**Overall**  
+The findings are clinically interpretable and directionally consistent with breast cancer literature — tumor burden (size, grade, lymph nodes), receptor status (ER, HER2), and treatment (hormonal therapy) are the dominant drivers of PFS. The modest R-squared suggests unmeasured biological or treatment factors likely play an important role.

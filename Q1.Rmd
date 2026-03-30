@@ -1,0 +1,218 @@
+---
+title: "Midterm"
+author: "Ruihan Ding"
+date: "2026-03-26"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+library(caret) 
+library(glmnet)
+library(tidymodels)
+library(tidyverse)
+library(splines)
+library(mgcv)
+library(pdp)
+library(earth)
+library(tidyverse)
+library(ggplot2)
+library(mlbench)
+library(pROC)
+library(vip)
+#library(discrim) 
+library(MASS)
+#library(klaR)
+library(plotmo)
+library(tibble)
+
+set.seed(2026)
+```
+
+Import and clean the data.
+
+```{r}
+load("datA.RData") 
+datA <- datA[ , -1]
+
+for (col in c("menopause", "race", "tumor_grade", "ER", "PR", "HER2",
+              "stage", "surgery", "chemo", "hormonal_therapy")) {
+  datA[[col]] <- factor(datA[[col]])
+}
+```
+
+Split the data into training and testing datasets.
+
+```{r}
+set.seed(2026)
+data_split <- initial_split(datA, prop = 0.8)
+training_data  <- training(data_split) |> na.omit()
+testing_data   <- testing(data_split) |> na.omit()
+```
+
+# Q1
+
+## Linear regression
+
+```{r}
+set.seed(2026)
+
+ctrl <- trainControl(method = "cv", number = 10)
+
+lm_fit <- train(log_PFS ~ .,
+                data = training_data,
+                method = "lm",
+                trControl = ctrl)
+
+summary(lm_fit$finalModel)  
+lm_fit$results 
+```
+
+## Lasso
+
+```{r}
+set.seed(2026)
+
+lasso.fit = train(log_PFS ~ .,
+                  data = training_data,
+                  method = "glmnet",
+                  tuneGrid = expand.grid(alpha = 1, 
+                                         lambda = exp(seq(1, -8, length = 100))),
+                  trControl = ctrl)
+
+plot(lasso.fit, xTrans = log)
+lasso.fit$bestTune$lambda
+```
+
+## Elastic net
+
+```{r}
+set.seed(2026)
+
+enet.fit = train(log_PFS ~ .,
+                 data = training_data,
+                 method = "glmnet",
+                 tuneGrid = expand.grid(
+                   alpha = seq(0, 1, length = 21), 
+                   lambda = exp(seq(12, -5, length = 100))),
+                 trControl = ctrl)
+enet.fit$bestTune
+
+myCol <- rainbow(25)
+myPar <- list(superpose.symbol = list(col = myCol),
+              superpose.line   = list(col = myCol))
+plot(enet.fit, par.settings = myPar, xTrans = log)
+
+coef(enet.fit$finalModel, enet.fit$bestTune$lambda)
+```
+
+## MARS
+
+```{r}
+set.seed(2026)
+
+x_train = model.matrix(log_PFS ~ ., training_data)[, -1]
+y_train = training_data$log_PFS
+x_test = model.matrix(log_PFS ~ ., testing_data)[, -1]
+y_test = testing_data$log_PFS
+
+mars_grid = expand.grid(
+  degree = 1:3,
+  nprune = 2:15
+)
+
+mars.fit = train(
+  x = x_train,
+  y = y_train,
+  method = "earth",
+  tuneGrid = mars_grid,
+  trControl = ctrl
+)
+
+ggplot(mars.fit)
+mars.fit$bestTune
+summary(mars.fit$finalModel)
+```
+
+## GAM
+
+```{r}
+set.seed(2026)
+
+gam.fit <- train(
+  log_PFS ~ age + menopause + race +
+    bmi + tumor_size + tumor_grade + lymph_nodes +
+    ER + PR + HER2 + Ki67 + stage +
+    surgery + chemo + hormonal_therapy,
+  data = training_data,
+  method = "gam",
+  trControl = ctrl)
+
+summary(gam.fit)
+plot(gam.fit$finalModel)
+```
+
+Observed vs Predicted on datA:
+
+```{r}
+set.seed(2026)
+
+pred_test_A <- predict(gam.fit, newdata = testing_data)
+```
+
+## Compare models
+
+Compare models using resampling.
+
+```{r}
+set.seed(2026)
+resamp = resamples(list(lm = lm_fit,
+                        lasso = lasso.fit,
+                        enet = enet.fit,
+                        mars = mars.fit,
+                        gam = gam.fit))
+
+summary(resamp, metric = "RMSE")
+bwplot(resamp, metric = "RMSE")
+```
+
+Calculate the test error for Lasso.
+
+```{r}
+lasso_pred = predict(lasso.fit, newdata = testing_data)
+RMSE(lasso_pred, y_test)
+```
+
+## Q2
+
+Predict on datB using lasso:
+
+```{r}
+load("datB.RData")
+datB <- datB[, -1]
+for (col in c("menopause", "race", "tumor_grade", "ER", "PR", "HER2",
+              "stage", "surgery", "chemo", "hormonal_therapy")) {
+  datB[[col]] <- factor(datB[[col]])
+}
+
+lasso_pred_B <- predict(lasso.fit, newdata = datB)
+
+lasso_rmse_B <- RMSE(lasso_pred_B, datB$log_PFS)
+```
+
+Null model RMSE on datB & comparison:
+
+```{r}
+null_rmse_A <- sd(datA$log_PFS)  
+null_rmse_B <- sd(datB$log_PFS)  
+
+rmse_comparison <- data.frame(
+  Dataset = c("datA", "datB"),
+  Null_RMSE = round(c(null_rmse_A, null_rmse_B), 4),
+  Lasso_RMSE = round(c(lasso_rmse_A, lasso_rmse_B), 4)
+)
+
+knitr::kable(rmse_comparison,
+             col.names = c("Dataset", "Null RMSE", "Lasso RMSE"),
+             caption = "Lasso RMSE vs Null model RMSE")
+```
+
